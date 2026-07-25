@@ -1,0 +1,95 @@
+# Azure profile — activate with SPRING_PROFILES_ACTIVE=azure
+# Does not replace default application.yml (local / Docker Compose).
+#
+# Database: Azure Database for PostgreSQL – Flexible Server (PLAN.md).
+# Datasource password is supplied by Azure Key Vault (secret → Spring property),
+# not hardcoded. Non-secret connection pieces come from environment variables.
+
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  config:
+    activate:
+      on-profile: azure
+
+  datasource:
+    url: jdbc:postgresql://${AZURE_POSTGRES_HOST}:${AZURE_POSTGRES_PORT:5432}/${AZURE_POSTGRES_DATABASE}?sslmode=require
+    username: ${AZURE_POSTGRES_USERNAME}
+    # Prefer Key Vault secret "spring-datasource-password" (maps to
+    # spring.datasource.password and overrides this when PropertySource is active).
+    # AZURE_POSTGRES_PASSWORD is an optional non-production fallback only.
+    password: ${AZURE_POSTGRES_PASSWORD:}
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 0
+    validate-on-migrate: true
+    table: flyway_schema_history_job
+
+  cloud:
+    azure:
+      keyvault:
+        secret:
+          property-source-enabled: true
+          endpoint: ${AZURE_KEYVAULT_ENDPOINT}
+
+  # Avoid connecting to Compose localhost Redis when running on Azure.
+  # Disable OTLP-to-localhost exporter under azure; App Insights is the sink.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.actuate.autoconfigure.tracing.otlp.OtlpTracingAutoConfiguration
+
+  # Optional broker for job-created events; leave unset / unreachable until Event Hubs
+  # or app.kafka.enabled is introduced. Producer is lazy; CRUD still boots.
+  kafka:
+    bootstrap-servers: ${AZURE_KAFKA_BOOTSTRAP_SERVERS:}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 5000
+
+# Application Insights connection string is supplied by Key Vault secret
+# "applicationinsights-connection-string" → property applicationinsights.connection.string
+# (no literal value here — see AzureMonitorTelemetryConfiguration).
+#
+# Azure OpenAI (POST /api/v1/jobs/natural) — values come only from Key Vault
+# (Spring Cloud Azure property source; no literals here):
+#   azure-openai-endpoint        → azure.openai.endpoint
+#   azure-openai-api-key         → azure.openai.api-key
+#   azure-openai-deployment-name → azure.openai.deployment-name
+# Bound by AzureOpenAiProperties (prefix azure.openai).
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+
+app:
+  kafka:
+    topics:
+      job-created: chronoflow.job.created.v1
