@@ -1,0 +1,32 @@
+# Optional local verification of the job-service container against Compose infra.
+# Usage (from repo root, after infra is up):
+#   docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.job-service.yml up -d --build job-service
+#
+# Health: http://localhost:8081/actuator/health  and  /api/v1/health
+
+services:
+  job-service:
+    build:
+      context: ../..
+      dockerfile: chrono-job-service/Dockerfile
+    image: chrono-job-service:local
+    container_name: chronoflow-job-service
+    ports:
+      - "8081:8081"
+    environment:
+      SERVER_PORT: "8081"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/chronoflow
+      SPRING_DATASOURCE_USERNAME: chronoflow
+      SPRING_DATASOURCE_PASSWORD: chronoflow
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    # Health is verified from the host (image has no curl); see Dockerfile comments.
