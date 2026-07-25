@@ -1,0 +1,123 @@
+# azure-pipelines.yml — chrono-job-service only (PLAN.md Stage 6)
+#
+# Secrets and connection names come from the variable group / pipeline
+# variables documented in CICD.md — nothing sensitive is hardcoded here.
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - chrono-job-service/**
+      - chrono-bom/**
+      - chrono-common/**
+      - pom.xml
+
+# Main-only deploy pipeline; open a separate PR validation pipeline if needed.
+pr: none
+
+variables:
+  - group: chronoflow-job-service
+
+  # Non-secret defaults (override in the variable group or pipeline UI as needed)
+  - name: javaVersion
+    value: '17'
+  - name: imageRepository
+    value: chrono-job-service
+  - name: imageTag
+    value: $(Build.BuildId)
+  - name: dockerfilePath
+    value: chrono-job-service/Dockerfile
+  - name: dockerBuildContext
+    value: '.'
+
+stages:
+  - stage: Build
+    displayName: Maven build & test (job-service)
+    jobs:
+      - job: MavenVerify
+        displayName: mvn -pl chrono-job-service -am verify
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            displayName: Checkout
+
+          - task: JavaToolInstaller@0
+            displayName: Install JDK $(javaVersion)
+            inputs:
+              versionSpec: $(javaVersion)
+              jdkArchitectureOption: x64
+              jdkSourceOption: PreInstalled
+
+          # Builds chrono-bom + chrono-common + chrono-job-service (-am) and runs their tests.
+          # Pipeline fails if any test fails (Maven non-zero exit; no continueOnError).
+          - task: Maven@4
+            displayName: Maven verify (fail on test failure)
+            inputs:
+              mavenPomFile: pom.xml
+              goals: verify
+              options: -B -pl chrono-job-service -am
+              publishJUnitResults: true
+              testResultsFiles: '**/surefire-reports/TEST-*.xml'
+              javaHomeOption: JDKVersion
+              jdkVersionOption: '1.17'
+              mavenVersionOption: Default
+              mavenOptions: -Xmx2048m
+              mavenAuthenticateFeed: false
+              effectivePomSkip: false
+              sonarQubeRunAnalysis: false
+
+  - stage: Container
+    displayName: Build & push image to ACR
+    dependsOn: Build
+    condition: succeeded()
+    jobs:
+      - job: DockerBuildPush
+        displayName: Docker build and ACR push
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+            displayName: Checkout
+
+          - script: |
+              set -euo pipefail
+              echo "Logging in to ACR: $(acrLoginServer)"
+              echo "$(acrPassword)" | docker login "$(acrLoginServer)" -u "$(acrUsername)" --password-stdin
+            displayName: Docker login to ACR
+            # acrLoginServer, acrUsername, acrPassword from variable group
+
+          - script: |
+              set -euo pipefail
+              IMAGE="$(acrLoginServer)/$(imageRepository)"
+              echo "Building ${IMAGE}:$(imageTag) from $(dockerfilePath)"
+              docker build \
+                -f "$(dockerfilePath)" \
+                -t "${IMAGE}:$(imageTag)" \
+                -t "${IMAGE}:latest" \
+                "$(dockerBuildContext)"
+              docker push "${IMAGE}:$(imageTag)"
+              docker push "${IMAGE}:latest"
+            displayName: Build Dockerfile and push to ACR
+
+  - stage: Deploy
+    displayName: Deploy to Azure App Service
+    dependsOn: Container
+    condition: succeeded()
+    jobs:
+      - job: DeployWebApp
+        displayName: Update App Service container image
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          # azureServiceConnection, webAppName, resourceGroupName, acrLoginServer
+          # from variable group / pipeline variables (see CICD.md).
+          - task: AzureWebAppContainer@1
+            displayName: Deploy container to App Service
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              appName: $(webAppName)
+              resourceGroupName: $(resourceGroupName)
+              containers: $(acrLoginServer)/$(imageRepository):$(imageTag)

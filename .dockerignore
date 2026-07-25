@@ -1,0 +1,26 @@
+# Docker build context is the repo root (see chrono-job-service/Dockerfile).
+.git
+.github
+.devcontainer
+**/.idea
+**/.vscode
+**/target
+**/bin
+**/.classpath
+**/.project
+**/.settings
+**/*.iml
+**/node_modules
+agent-transcripts
+docs
+perf
+chaos
+scripts
+helm
+k8s
+infra
+PLAN.md
+AZURE_SETUP.md
+README.md
+**/.DS_Store
+**/Thumbs.db
